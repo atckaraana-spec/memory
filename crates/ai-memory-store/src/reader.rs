@@ -2020,6 +2020,55 @@ impl ReaderPool {
         .await
     }
 
+    /// Whether any tombstone covers this session id, regardless of scope
+    /// (#387).
+    ///
+    /// The hook edge uses this rather than the scoped
+    /// [`Self::is_session_purged`] because it runs before scope resolution,
+    /// and because a durable `SessionId` is globally unique: once purged, that
+    /// id is dead everywhere, and a later event carrying it is a replay of the
+    /// purged session rather than a new one.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on pool or SQLite failure.
+    pub async fn is_session_tombstoned(&self, session_id: SessionId) -> StoreResult<bool> {
+        self.with_conn(move |conn| {
+            Ok(crate::session_purge::find_session_tombstone(conn, session_id)?.is_some())
+        })
+        .await
+    }
+
+    /// Whether ingest for this exact `(workspace, project, session)` must be
+    /// refused as terminal because the session was purged (#387).
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on pool or SQLite failure.
+    pub async fn is_session_purged(
+        &self,
+        workspace_id: WorkspaceId,
+        project_id: ProjectId,
+        session_id: SessionId,
+    ) -> StoreResult<bool> {
+        self.with_conn(move |conn| {
+            crate::session_purge::is_session_purged(conn, workspace_id, project_id, session_id)
+        })
+        .await
+    }
+
+    /// Why a purge would be destructive right now, if it would be: an open
+    /// session, a queued or running consolidation, or an outstanding
+    /// auto-improvement claim. `None` means the purge is safe to run.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on pool or SQLite failure.
+    pub async fn session_purge_is_busy(
+        &self,
+        session_id: SessionId,
+    ) -> StoreResult<Option<String>> {
+        self.with_conn(move |conn| crate::session_purge::session_purge_is_busy(conn, session_id))
+            .await
+    }
+
     /// How a `SessionEnd` should treat its target session (issue #152).
     ///
     /// The old boolean ("is the session open?") conflated two very different

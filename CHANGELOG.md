@@ -8,6 +8,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added `ai-memory purge-session` and `POST /admin/purge-session` for strong
+  per-session deletion, so an application that promises "forget this
+  conversation" can keep that promise. Removes the session, its observations
+  and both FTS indexes, handoffs it produced or accepted, queued consolidation
+  and auto-improvement claims, derived auto-improvement runs/proposals/events/
+  rejections, every version of its derived pages, and the wiki files — leaving
+  only a content-free tombstone. Root-only, `--confirm` required, full UUID
+  only, idempotent, and `409` while the session is still in flight unless
+  `--force`. Page provenance is now structural and sticky, so an LLM rewrite or
+  hand edit cannot launder a derived page out of the purge's reach. Managed
+  workstreams are explicitly out of scope: their `native_session_id` has no
+  foreign key to `sessions.id` and is never matched by coincidence (#387).
+- `restore` now carries the session tombstone ledger across the overwrite and
+  reapplies it before the restored state is available, so a snapshot taken
+  before a `purge-session` can no longer silently resurrect what that purge
+  removed. It fails closed if any purged session survives the reapplication.
+  `--tombstones-from <path>` supplies the governing ledger when restoring into
+  a fresh directory, which has none of its own. `reindex` likewise drops pages
+  the ledger covers, since markdown rebuilt from disk cannot carry the
+  relational provenance a purge relies on (#387).
+- `purge-session` now removes the purged bytes from the database FILES, not
+  just from the tables. FTS5 deletes are logical — they write a delete marker
+  and leave the original terms in the index segments — so the indexes are
+  rebuilt from their content tables; the write-ahead log is checkpointed, since
+  deleted rows stay readable in `memory.sqlite-wal` until then and would be
+  copied into the next backup; and freed pages are zeroed and reclaimed. Every
+  query reported the content gone while it was still legible on disk (#387).
+- `purge-session` also scrubs the purged session's lines from every historical
+  version of the shared monthly log, and redacts commit messages that carried
+  its prompt text. Removing the log's path from history would have destroyed
+  other sessions' entries, so its versions are rewritten line-wise instead
+  (#387).
+- Hook ingest for a purged session is now refused as terminal with
+  `410 {"code":"session_purged","terminal":true}`, so an event spooled by a
+  client that was offline during the purge cannot resurrect it. The native
+  drainer treats that response as terminal — the entry is dropped without
+  spending a retry attempt — and `purge-session` additionally sweeps the local
+  `hook-spool` by exact session identity. Spools on other hosts cannot be
+  reached by the CLI; the server-side tombstone is what refuses them (#387).
+- `purge-session` now removes the purged pages from the wiki's git history
+  itself, not just from the working tree. Deleting a file and committing left
+  every prior version reachable — and `restore-page` would hand one back — so
+  the repository is rebuilt without those paths and the old object database is
+  physically destroyed. History is preserved, not squashed; a blob shared with
+  a surviving page is spared; directories emptied by the purge are dropped; and
+  the rebuild is verified against both the paths and the object database before
+  anything destructive happens, so a failed verification leaves the live
+  repository untouched. An interrupted swap is completed from a durable journal
+  at the next startup, before the wiki is opened for business (#387).
+- Monthly log entries now record which session produced them, so
+  `purge-session` removes exactly that session's lines and leaves every other
+  session's intact. Entries written before this cannot be attributed to any
+  session: they are reported as a structured block rather than matched by text
+  search, and `--force` removes that month's log as the whole retention
+  unit (#387).
 - Added `[routing] mid_session` to choose how a mid-session event is attributed
   once the agent's cwd has moved. `follow-cwd` (default) keeps the historical
   per-event resolution; `sticky` keeps the session's project wherever the agent
